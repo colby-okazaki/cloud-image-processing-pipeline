@@ -38,17 +38,17 @@
 - [x] Basic error states (failed job, partial batch failure)
 
 ## AWS Deployment (real, not LocalStack)
-Scripted in `infra/aws/pipeline-aws.sh` and `docker-compose.prod.yml` (tested locally and against LocalStack); boxes get checked once it runs on a real account.
-- [ ] Create real S3 bucket
-- [ ] Create real SQS queue (+ dead-letter queue)
-- [ ] Set up AWS Budget alert (e.g., $5 threshold) before deploying anything real
-- [ ] Launch single free-tier EC2 instance (t2.micro/t3.micro)
-- [ ] Deploy API + worker containers on EC2 via Docker
-- [ ] Point frontend at deployed API, verify end-to-end on real AWS
+Scripted in `infra/aws/pipeline-aws.sh` and `docker-compose.prod.yml`; deployed to a real account (us-east-1, Free plan) in Dec 2026.
+- [x] Create real S3 bucket
+- [x] Create real SQS queue (+ dead-letter queue)
+- [x] Set up AWS Budget alert (zero-spend: emails at $0.01) before deploying anything real
+- [x] Launch single free-tier EC2 instance (t2.micro/t3.micro)
+- [x] Deploy API + worker containers on EC2 via Docker
+- [x] Point frontend at deployed API, verify end-to-end on real AWS (smoke test passes; 100-image batches verified)
 - [ ] Confirm nothing is left running 24/7 unintentionally after testing
 
 ## Testing / Chaos Test
-Local (LocalStack) results are in the README's Benchmarks section; rerun on AWS once deployed.
+Local (LocalStack) and AWS results are in the README's Benchmarks section.
 - [x] Run a real batch (e.g., several hundred images) end-to-end
 - [x] Chaos test: kill worker(s) mid-batch generally, verify no lost/duplicated results
 - [x] Specifically test crash BETWEEN S3 result write and PostgreSQL update (the race condition flagged in review) — confirm it's handled correctly
@@ -56,7 +56,7 @@ Local (LocalStack) results are in the README's Benchmarks section; rerun on AWS 
 - [x] Measure throughput (images processed per minute/second)
 
 ## Polish / Wrap-up
-- [ ] Write README (architecture, how to run locally, how it's deployed)
+- [x] Write README (architecture, how to run locally, how it's deployed)
 - [ ] Record short demo video/gif as backup
 - [ ] Write final 3 resume bullets using real measured numbers
 - [ ] Tear down / stop AWS resources if not actively demoing

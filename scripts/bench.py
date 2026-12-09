@@ -17,6 +17,11 @@ the given rate. Then checks for lost results (jobs not done), duplicated results
 completed twice, or extra result objects) and wrong results (any result that differs from
 the crash-free throughput run, byte for byte).
 
+once: runs one batch against whatever API_URL points at, such as the AWS deployment, with
+whatever workers are running there, and verifies every result:
+
+    API_URL=http://<instance-ip>/api python3 scripts/bench.py once /tmp/bench-images --count 100
+
 Results are written to bench-results/ (gitignored) as JSON.
 """
 import argparse
@@ -32,6 +37,7 @@ import sys
 import threading
 import time
 import urllib.request
+from datetime import datetime
 
 API = os.environ.get("API_URL", "http://localhost:8000")
 MAX_SIZE = 1024
@@ -54,10 +60,6 @@ def api(method: str, path: str, body=None):
                                  headers={"Content-Type": "application/json"} if data else {})
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read())
-
-
-def psql(sql: str) -> str:
-    return sh("docker", "compose", "exec", "-T", "postgres", "psql", "-U", "pipeline", "-At", "-c", sql).strip()
 
 
 def awslocal(*args: str) -> str:
@@ -136,10 +138,12 @@ def run_batch(images: str, manifest: dict, label: str) -> dict:
             sys.exit(f"batch {bid} did not finish in 30 minutes: {status['counts']}")
         time.sleep(0.5)
 
-    # Server-side timing: from the batch being queued to the last job completing.
-    process_s = float(psql(
-        "SELECT extract(epoch FROM max(j.completed_at) - max(b.queued_at)) FROM jobs j JOIN batches b"
-        f" ON b.id = j.batch_id WHERE b.id = '{bid}'"))
+    # Server-side timing: from the batch being queued to the last job completing. A job's
+    # updated_at is set in the same statement as its completed_at.
+    finished = [datetime.fromisoformat(j["updated_at"]) for j in status["jobs"] if j["status"] == "done"]
+    if not finished:
+        sys.exit(f"batch {bid} finished with no completed jobs: {status['counts']}")
+    process_s = (max(finished) - datetime.fromisoformat(status["queued_at"])).total_seconds()
     return {"batch_id": bid, "images": len(names), "upload_mb": round(uploaded / 1e6, 1),
             "upload_s": round(upload_s, 1), "process_s": round(process_s, 2),
             "images_per_min": round(len(names) / process_s * 60), "status": status}
@@ -319,6 +323,24 @@ def chaos_report(args, r: dict, logs: str, kills: list, reference: dict, manifes
     }
 
 
+def once(args) -> None:
+    manifest = load_manifest(args.images)
+    if args.count:
+        manifest = dict(sorted(manifest.items())[:args.count])
+    r = run_batch(args.images, manifest, f"{len(manifest)} images")
+    v = verify_results(r["batch_id"], manifest)
+    done = r["status"]["counts"].get("done", 0)
+    ok = done == r["images"] and not v["wrong_size"]
+    print(f"{r['images_per_min']} images/min ({r['process_s']}s), {done}/{r['images']} done, "
+          f"results {'verified' if ok else 'WRONG'}")
+    path = save("once.json", {"api": API, "max_size": MAX_SIZE, "verified": ok,
+                              **{k: r[k] for k in ("batch_id", "images", "upload_mb", "upload_s",
+                                                   "process_s", "images_per_min")}})
+    print(f"saved {path}")
+    if not ok:
+        sys.exit(f"wrong sizes: {v['wrong_size'][:5]}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -332,8 +354,11 @@ def main() -> None:
     c.add_argument("--kill-every", type=float, default=3.0, help="average seconds between worker kills")
     c.add_argument("--crash-rate", type=float, default=0.05,
                    help="chance per job that a worker crashes between the S3 write and the Postgres update")
+    o = sub.add_parser("once")
+    o.add_argument("images")
+    o.add_argument("--count", type=int, help="use only the first N images")
     args = p.parse_args()
-    throughput(args) if args.cmd == "throughput" else chaos(args)
+    {"throughput": throughput, "chaos": chaos, "once": once}[args.cmd](args)
 
 
 if __name__ == "__main__":
