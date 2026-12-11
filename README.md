@@ -5,9 +5,9 @@ A distributed batch image-processing pipeline built on AWS. Users upload up to 5
 - **Direct-to-S3 uploads:** the API hands out presigned URLs, so image bytes never pass through it.
 - **Scales by adding workers:** workers share one queue and hold no state. 3,268 images/min with 4 workers on a laptop, 2.4× one worker; see [Benchmarks](#benchmarks).
 - **Crash-safe results:** across 205 worker crashes over two 500-image chaos runs, 0 results were lost or duplicated; see [Benchmarks](#benchmarks).
-- **Scripted AWS deployment** to EC2, S3 and SQS with a least-privilege IAM role and no stored access keys.
+- **Deployed on AWS** (EC2, S3, SQS) by one script, with a least-privilege IAM role and no stored access keys. 295 images/min on a single free-tier t3.micro.
 
-> Status: runs end to end locally (S3 and SQS emulated with LocalStack), benchmarked and chaos-tested there. The AWS deployment is scripted; it has not been run on a live account yet. See [TODO.md](TODO.md).
+> Status: deployed and tested on AWS (us-east-1), and runs end to end locally with LocalStack standing in for S3 and SQS. The laptop benchmarks and chaos tests below ran locally; the AWS benchmark ran on the live deployment. See [TODO.md](TODO.md).
 
 ## Tech stack
 
@@ -157,6 +157,8 @@ Measured locally on an Apple M3 laptop, with Docker limited to 8 CPUs and 4 GB o
 
 Throughput peaks at 4 workers. Beyond that, the workers compete for the same 8 CPUs as LocalStack, Postgres and the API, so adding more slows the batch down. On separate machines (real S3 and SQS) the workers would not share those CPUs. Runs vary by up to about 2× on a busy laptop, which is why the table uses the median.
 
+**On AWS**: one t3.micro in us-east-1 (2 vCPUs, 1 GB of RAM) runs the API, Postgres, Redis, nginx and a single worker, with real S3 and SQS. The first 100 images of the same set processed at a median of **295 images/min** over 3 runs (19.9–20.8 s), with every result downloaded and checked. That is about a fifth of one worker on the laptop: the micro instance has much less CPU, and its worker shares it with every other service. For the runs the instance was set to unlimited CPU credits, since building the images on first boot had used up its standard-mode credits. Raw results: [`docs/benchmarks/aws.json`](docs/benchmarks/aws.json).
+
 **Chaos test**: two runs of the 500-image batch with 4 workers, while a random worker was SIGKILLed every 3 seconds on average and restarted, and workers also crashed on purpose in 5% of jobs right after writing the result to S3 and before updating Postgres (the riskiest window):
 
 | | Run 1 | Run 2 |
@@ -180,6 +182,9 @@ docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" -v /tmp/bench-im
   worker python /scripts/gen_images.py 500 /out
 python3 scripts/bench.py throughput /tmp/bench-images --workers 1 2 4 8 --repeat 3
 python3 scripts/bench.py chaos /tmp/bench-images --workers 4 --kill-every 3 --crash-rate 0.05
+
+# against the AWS deployment
+API_URL=http://<instance-ip>/api python3 scripts/bench.py once /tmp/bench-images --count 100
 ```
 
 ## Deploying to AWS
@@ -213,9 +218,12 @@ infra/aws/pipeline-aws.sh status                 # instance state, URL, queue de
 infra/aws/pipeline-aws.sh deploy [git-ref]       # pull and rebuild on the instance
 infra/aws/pipeline-aws.sh public on|off          # open the UI to anyone for a demo, or close it again
 infra/aws/pipeline-aws.sh stop | start           # pause the instance between demos
+infra/aws/pipeline-aws.sh cpu standard|unlimited # CPU credit mode, e.g. unlimited for a benchmark
 infra/aws/pipeline-aws.sh down                   # delete everything (keeps the budget)
 ```
 
-The first `up` takes about 10 minutes while the instance installs Docker and builds the images; its setup log is at `/var/log/pipeline-setup.log` (`infra/aws/pipeline-aws.sh ssh`). Defaults: region `us-east-1`, the micro instance type the account's free tier covers (`t3.micro`, or `t2.micro` on older accounts), deploys `main`. Override with `AWS_REGION`, `INSTANCE_TYPE` and `DEPLOY_REF`.
+Tested on a real account: `up` created everything, and `API_URL=http://<instance-ip>/api python3 scripts/smoke_test_api.py` passes against the live API. That includes S3 refusing an upload larger than the length signed into its URL, which LocalStack cannot check.
 
-**Cost:** built to stay inside the AWS Free Tier. One micro instance running 24/7 uses about 744 of the 750 free instance hours and public IPv4 hours a month, and its 20 GB disk is under the 30 GB limit. The instance uses standard CPU credits, so a long benchmark slows it down rather than adding CPU charges. Objects expire after 7 days, and SQS stays far below its million free requests. Accounts opened since July 2025 on the Free plan pay nothing; usage comes out of the free credits. The `budget` alert emails at the first cent of real spend. Outside the free tier, it costs about $10/month. Run `down` when you're done.
+The first `up` takes about 15 minutes while the instance installs Docker and builds the images; its setup log is at `/var/log/pipeline-setup.log` (`infra/aws/pipeline-aws.sh ssh`). Defaults: region `us-east-1`, the micro instance type the account's free tier covers (`t3.micro`, or `t2.micro` on older accounts), deploys `main`. Override with `AWS_REGION`, `INSTANCE_TYPE` and `DEPLOY_REF`.
+
+**Cost:** built to stay inside the AWS Free Tier. One micro instance running 24/7 uses about 744 of the 750 free instance hours and public IPv4 hours a month, and its 20 GB disk is under the 30 GB limit. The instance uses standard CPU credits, so heavy load slows it down rather than adding CPU charges. A new instance starts with no credits and spends what it earns on the first build, then runs at its 10% baseline and earns 12 credits an hour (each one is a minute of a full vCPU). Use `cpu unlimited` for a benchmark and `cpu standard` afterwards. Objects expire after 7 days, and SQS stays far below its million free requests. Accounts opened since July 2025 on the Free plan pay nothing; usage comes out of the free credits. The `budget` alert emails at the first cent of real spend. Outside the free tier, it costs about $10/month. Run `down` when you're done.

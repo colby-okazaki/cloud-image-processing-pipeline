@@ -8,6 +8,7 @@
 #   infra/aws/pipeline-aws.sh ssh              shell on the instance
 #   infra/aws/pipeline-aws.sh public on|off    allow the web UI from anywhere, or only from your IP
 #   infra/aws/pipeline-aws.sh stop | start     stop the instance to save money, start it again
+#   infra/aws/pipeline-aws.sh cpu standard|unlimited   CPU credit mode (unlimited can bill; see README)
 #   infra/aws/pipeline-aws.sh down             delete everything `up` created (keeps the budget)
 #
 # Resources are found by name, so every command can be rerun. Settings (env vars):
@@ -50,7 +51,7 @@ pick_instance_type() {
   local free t
   free=" $(aws ec2 describe-instance-types \
     --filters Name=free-tier-eligible,Values=true Name=processor-info.supported-architecture,Values=x86_64 \
-    --query 'InstanceTypes[].InstanceType' --output text 2>/dev/null | tr '\t' ' ') "
+    --query 'InstanceTypes[].InstanceType' --output text 2>/dev/null | tr '\t\n' '  ') "
   if [ -n "$INSTANCE_TYPE" ]; then
     [[ $free == *" $INSTANCE_TYPE "* ]] || echo "  warning: $INSTANCE_TYPE is not free-tier eligible here; it will be billed"
     return
@@ -132,7 +133,7 @@ ensure_bucket() {
     BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
   # Demo data only: delete objects after 7 days so storage never builds up.
   aws s3api put-bucket-lifecycle-configuration --bucket "$b" --lifecycle-configuration \
-    '{"Rules":[{"ID":"expire-after-7-days","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":7},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":1}}]}'
+    '{"Rules":[{"ID":"expire-after-7-days","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":7},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":1}}]}' >/dev/null
 }
 
 # The browser PUTs uploads straight to S3 from the page's origin, so S3 must allow that origin.
@@ -346,6 +347,18 @@ cmd_stop() {
   log "stopped. The disk is kept (about \$1.60/month for 20 GB outside the free tier)."
 }
 
+# Standard mode caps the instance at its baseline (10% per vCPU on t3.micro) once its CPU
+# credits run out, and a new instance starts with none. Unlimited lets it burst past that,
+# billed per vCPU-hour above baseline (taken from credits on the AWS Free plan).
+cmd_cpu() {
+  local mode=${1:-} id
+  [[ $mode == standard || $mode == unlimited ]] || die "usage: $0 cpu standard|unlimited"
+  id=$(instance_id); [ -n "$id" ] || die "no instance"
+  aws ec2 modify-instance-credit-specification \
+    --instance-credit-specifications "InstanceId=$id,CpuCredits=$mode" >/dev/null
+  log "CPU credits: $mode"
+}
+
 cmd_start() {
   local id ip; id=$(instance_id); [ -n "$id" ] || die "no instance (run: $0 up)"
   aws ec2 start-instances --instance-ids "$id" >/dev/null
@@ -402,7 +415,7 @@ cmd_down() {
 
 cmd=${1:-}; shift || true
 case $cmd in
-  budget|up|status|deploy|public|stop|start|down) "cmd_$cmd" "$@" ;;
+  budget|up|status|deploy|public|stop|start|cpu|down) "cmd_$cmd" "$@" ;;
   ssh) ssh_ "$@" ;;
   *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

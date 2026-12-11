@@ -1,0 +1,38 @@
+{
+  "where": "AWS us-east-1, one t3.micro (2 vCPU, 1 GB) running the API, Postgres, Redis, nginx and 1 worker; S3 and SQS",
+  "images": 100,
+  "max_size": 1024,
+  "workers": 1,
+  "summary": {
+    "median_s": 20.35,
+    "min_s": 19.87,
+    "max_s": 20.82,
+    "images_per_min": 295
+  },
+  "runs": [
+    {
+      "images": 100,
+      "upload_mb": 136.4,
+      "upload_s": 14.8,
+      "process_s": 19.87,
+      "images_per_min": 302,
+      "verified": true
+    },
+    {
+      "images": 100,
+      "upload_mb": 136.4,
+      "upload_s": 14.7,
+      "process_s": 20.35,
+      "images_per_min": 295,
+      "verified": true
+    },
+    {
+      "images": 100,
+      "upload_mb": 136.4,
+      "upload_s": 16.4,
+      "process_s": 20.82,
+      "images_per_min": 288,
+      "verified": true
+    }
+  ]
+}
