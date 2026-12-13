@@ -7,7 +7,9 @@
 #   infra/aws/pipeline-aws.sh deploy [ref]     check out a git ref on the instance and rebuild
 #   infra/aws/pipeline-aws.sh ssh              shell on the instance
 #   infra/aws/pipeline-aws.sh public on|off    allow the web UI from anywhere, or only from your IP
-#   infra/aws/pipeline-aws.sh stop | start     stop the instance to save money, start it again
+#   infra/aws/pipeline-aws.sh start [hours]    start the instance; it turns itself off after 2 hours (or the
+#                                              hours given). Run again while it is on to reset the timer
+#   infra/aws/pipeline-aws.sh stop             stop the instance now
 #   infra/aws/pipeline-aws.sh cpu standard|unlimited   CPU credit mode (unlimited can bill; see README)
 #   infra/aws/pipeline-aws.sh down             delete everything `up` created (keeps the budget)
 #
@@ -31,6 +33,7 @@ DLQ=$NAME-jobs-dlq
 ROLE=$NAME-ec2
 SG_NAME=$NAME-web
 BUDGET=monthly-cost-limit
+AUTO_STOP_HOURS=2  # the instance turns itself off this long after every boot
 
 log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -81,7 +84,7 @@ ssh_() {
   local ip; ip=$(public_ip)
   [ -n "$ip" ] && [ "$ip" != None ] || die "no running instance (run: $0 up, or $0 start)"
   [ -f "$KEY_FILE" ] || die "SSH key $KEY_FILE not found"
-  ssh -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$HOME/.ssh/known_hosts_$NAME" \
+  ssh -i "$KEY_FILE" -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$HOME/.ssh/known_hosts_$NAME" \
     "ubuntu@$ip" "$@"
 }
 
@@ -148,6 +151,35 @@ set_cors() {
   echo "  S3 CORS allows $origin"
 }
 
+# Shell commands, run as root on the instance, that turn it off $1 minutes after every boot. This
+# is a systemd service so it also covers a start from the AWS console. Shutting down from
+# inside stops an EC2 instance and keeps its disk.
+auto_stop_setup() {
+  cat <<EOF
+cat > /etc/systemd/system/pipeline-auto-stop.service <<'UNIT'
+[Unit]
+Description=Turn the instance off $1 minutes after boot
+Wants=dbus.service systemd-logind.service
+After=dbus.service systemd-logind.service
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/shutdown -h +$1
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable -q pipeline-auto-stop.service
+systemctl start --no-block pipeline-auto-stop.service
+EOF
+}
+
+# Installs the timer on a stopped instance. cloud-init runs a "boothook" early in every boot, so
+# this needs no SSH connection and the timer is set even if this computer cannot reach the instance.
+set_boot_timer() {
+  aws ec2 modify-instance-attribute --instance-id "$1" --attribute userData \
+    --value "$({ printf '#cloud-boothook\n#!/bin/bash\n'; auto_stop_setup "$2"; } | base64 | tr -d '\n')"
+}
+
 user_data() {
   local queue_url=$1 dlq_url=$2
   cat <<EOF
@@ -155,6 +187,8 @@ user_data() {
 set -euxo pipefail
 exec >/var/log/pipeline-setup.log 2>&1
 export HOME=/root
+
+$(auto_stop_setup $((AUTO_STOP_HOURS * 60)))
 
 # 1 GB of RAM is tight for building images, so add swap.
 fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
@@ -264,6 +298,7 @@ cmd_up() {
         --key-name "$NAME" --security-group-ids "$sg" --iam-instance-profile "Name=$ROLE" \
         --metadata-options HttpTokens=required,HttpPutResponseHopLimit=2,HttpEndpoint=enabled \
         --credit-specification CpuCredits=standard \
+        --instance-initiated-shutdown-behavior stop \
         --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=20,VolumeType=gp3,DeleteOnTermination=true}' \
         --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$NAME},{Key=Project,Value=$NAME}]" \
                              "ResourceType=volume,Tags=[{Key=Project,Value=$NAME}]" \
@@ -287,7 +322,7 @@ cmd_up() {
   local i
   for i in $(seq 1 90); do
     if curl -fsS -m 3 "http://$ip/api/health" >/dev/null 2>&1; then
-      log "ready: http://$ip"
+      log "ready: http://$ip (it turns itself off $AUTO_STOP_HOURS hours after each start)"
       return
     fi
     sleep 10
@@ -360,15 +395,33 @@ cmd_cpu() {
 }
 
 cmd_start() {
-  local id ip; id=$(instance_id); [ -n "$id" ] || die "no instance (run: $0 up)"
+  local hours=${1:-$AUTO_STOP_HOURS} id ip state sg i
+  [[ $hours =~ ^([1-9]|1[0-9]|2[0-4])$ ]] || die "usage: $0 start [hours, 1 to 24]"
+  id=$(instance_id); [ -n "$id" ] || die "no instance (run: $0 up)"
+  sg=$(sg_id)
+  allow "$sg" 22 "$(my_ip)/32" ssh
+  allow "$sg" 80 "$(my_ip)/32" web
+  state=$(instance_field "$id" State.Name)
+  if [ "$state" = running ]; then
+    ssh_ "sudo shutdown -h +$((hours * 60))" >/dev/null 2>&1 \
+      || die "already running, but the timer could not be reset (no SSH connection), so the earlier one still applies"
+    log "already running: http://$(public_ip). It will turn itself off in $hours hour(s)"
+    return
+  fi
+  [ "$state" = stopped ] || aws ec2 wait instance-stopped --instance-ids "$id"
+  set_boot_timer "$id" $((hours * 60))
   aws ec2 start-instances --instance-ids "$id" >/dev/null
   aws ec2 wait instance-running --instance-ids "$id"
   # A stopped instance gets a new public IP when it starts.
   ip=$(instance_field "$id" PublicIpAddress)
   set_cors "http://$ip"
-  allow "$(sg_id)" 22 "$(my_ip)/32" ssh
-  allow "$(sg_id)" 80 "$(my_ip)/32" web
-  log "started: http://$ip (the containers restart by themselves within a minute)"
+  log "started: http://$ip. It will turn itself off in $hours hour(s)"
+  for i in $(seq 1 24); do
+    if curl -fsS -m 5 "http://$ip/api/health" >/dev/null 2>&1; then log "ready"; return; fi
+    sleep 5
+  done
+  echo "  warning: it is running, but this computer cannot reach it. Some work, school and VPN networks"
+  echo "  keep changing your address, and only one address is allowed. Try another network, then run start again."
 }
 
 cmd_down() {
@@ -417,5 +470,5 @@ cmd=${1:-}; shift || true
 case $cmd in
   budget|up|status|deploy|public|stop|start|cpu|down) "cmd_$cmd" "$@" ;;
   ssh) ssh_ "$@" ;;
-  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
