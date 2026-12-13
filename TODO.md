@@ -20,6 +20,7 @@
 - [x] Implement first OpenCV operation (e.g., resize)
 - [ ] Implement second OpenCV operation (e.g., face/object detection) — optional/stretch
 - [x] Write processed results back to S3
+- [x] Apply JPEG EXIF orientation, so phone photos are not sideways
 - [x] Update job status in PostgreSQL AFTER successful S3 result write
 - [x] Delete/ack SQS message ONLY AFTER PostgreSQL update succeeds (strict ordering: S3 → Postgres → SQS ack)
 - [x] Containerize worker with Docker
@@ -54,6 +55,7 @@ Local (LocalStack) and AWS results are in the README's Benchmarks section.
 - [x] Specifically test crash BETWEEN S3 result write and PostgreSQL update (the race condition flagged in review) — confirm it's handled correctly
 - [x] Record exact numbers from chaos test (crashes, retries, jobs lost/duplicated) for resume bullet
 - [x] Measure throughput (images processed per minute/second)
+- [x] Measure worker scaling on AWS, before and after reduced-scale JPEG decoding
 
 ## Polish / Wrap-up
 - [x] Write README (architecture, how to run locally, how it's deployed)

@@ -1,37 +1,59 @@
 {
-  "where": "AWS us-east-1, one t3.micro (2 vCPU, 1 GB) running the API, Postgres, Redis, nginx and 1 worker; S3 and SQS",
+  "where": "AWS us-east-1, one t3.micro (2 vCPU, 1 GB, standard CPU credits) running the API, Postgres, Redis, nginx and the workers; S3 and SQS",
+  "client": "scripts/bench.py on the instance",
   "images": 100,
   "max_size": 1024,
-  "workers": 1,
-  "summary": {
-    "median_s": 20.35,
-    "min_s": 19.87,
-    "max_s": 20.82,
-    "images_per_min": 295
-  },
-  "runs": [
+  "note": "Worker counts alternate within each round. Both versions ran back to back. 'before' decodes every JPEG at full size (commit fd4b875); 'after' decodes at reduced scale (commit 1a0cf4c).",
+  "before": [
     {
-      "images": 100,
-      "upload_mb": 136.4,
-      "upload_s": 14.8,
-      "process_s": 19.87,
-      "images_per_min": 302,
+      "workers": 1,
+      "median_s": 19.35,
+      "images_per_min": 310,
+      "runs_s": [19.79, 19.35, 18.82],
       "verified": true
     },
     {
-      "images": 100,
-      "upload_mb": 136.4,
-      "upload_s": 14.7,
-      "process_s": 20.35,
-      "images_per_min": 295,
+      "workers": 2,
+      "median_s": 13.39,
+      "images_per_min": 448,
+      "runs_s": [12.72, 13.39, 13.63],
       "verified": true
     },
     {
-      "images": 100,
-      "upload_mb": 136.4,
-      "upload_s": 16.4,
-      "process_s": 20.82,
-      "images_per_min": 288,
+      "workers": 3,
+      "median_s": 11.37,
+      "images_per_min": 528,
+      "runs_s": [11.37, 11.53, 10.92],
+      "verified": true
+    }
+  ],
+  "after": [
+    {
+      "workers": 1,
+      "median_s": 14.99,
+      "images_per_min": 400,
+      "runs_s": [14.99, 14.22, 15.11],
+      "verified": true
+    },
+    {
+      "workers": 2,
+      "median_s": 9.13,
+      "images_per_min": 657,
+      "runs_s": [9.26, 9.13, 8.66],
+      "verified": true
+    },
+    {
+      "workers": 3,
+      "median_s": 7.51,
+      "images_per_min": 799,
+      "runs_s": [8.62, 7.51, 7.48],
+      "verified": true
+    },
+    {
+      "workers": 4,
+      "median_s": 7.55,
+      "images_per_min": 795,
+      "runs_s": [7.55, 7.19, 7.89],
       "verified": true
     }
   ]

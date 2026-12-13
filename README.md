@@ -3,9 +3,9 @@
 A distributed batch image-processing pipeline built on AWS. Users upload up to 500 images at a time straight from the browser to S3, each image becomes a job on an SQS queue, and a pool of OpenCV workers processes them in parallel and writes the results back to S3. A React UI shows live progress and a results gallery.
 
 - **Direct-to-S3 uploads:** the API hands out presigned URLs, so image bytes never pass through it.
-- **Scales by adding workers:** workers share one queue and hold no state. 3,268 images/min with 4 workers on a laptop, 2.4× one worker; see [Benchmarks](#benchmarks).
+- **Scales by adding workers:** workers share one queue and hold no state. On one free-tier t3.micro, 3 workers process 799 images/min, 2.0× one worker; see [Benchmarks](#benchmarks).
 - **Crash-safe results:** across 205 worker crashes over two 500-image chaos runs, 0 results were lost or duplicated; see [Benchmarks](#benchmarks).
-- **Deployed on AWS** (EC2, S3, SQS) by one script, with a least-privilege IAM role and no stored access keys. 295 images/min on a single free-tier t3.micro.
+- **Deployed on AWS** (EC2, S3, SQS) by one script, with a least-privilege IAM role and no stored access keys.
 
 > Status: deployed and tested on AWS (us-east-1), and runs end to end locally with LocalStack standing in for S3 and SQS. The laptop benchmarks and chaos tests below ran locally; the AWS benchmark ran on the live deployment. See [TODO.md](TODO.md).
 
@@ -59,7 +59,7 @@ Batch status is derived from its jobs: `awaiting_upload` → `processing` → `d
 Each worker long-polls SQS and handles one job at a time; run more workers to scale (`docker compose up --scale worker=4`). Per message:
 
 1. Claim the job in PostgreSQL (`processing`, attempts + 1). A job that is already finished is skipped and its message deleted, so duplicate deliveries are harmless. A job with no attempts left is marked `failed`.
-2. Download the source image from S3 and run the operation with OpenCV. `resize` shrinks the image to fit within `max_width` × `max_height`, keeps the aspect ratio, never upscales, and preserves PNG transparency.
+2. Download the source image from S3 and run the operation with OpenCV. `resize` shrinks the image to fit within `max_width` × `max_height`, keeps the aspect ratio, never upscales, and preserves PNG transparency. JPEGs are turned upright using their EXIF orientation, so phone photos come out the right way up (orientation tags in PNG and WebP files are ignored). A JPEG that will shrink to half its size or less is decoded at 1/2, 1/4 or 1/8 scale instead of in full, which makes the image work about 1.6× faster.
 3. Write the result to S3 under the job's fixed result key.
 4. Mark the job `done` in PostgreSQL.
 5. Delete the SQS message.
@@ -157,7 +157,18 @@ Measured locally on an Apple M3 laptop, with Docker limited to 8 CPUs and 4 GB o
 
 Throughput peaks at 4 workers. Beyond that, the workers compete for the same 8 CPUs as LocalStack, Postgres and the API, so adding more slows the batch down. On separate machines (real S3 and SQS) the workers would not share those CPUs. Runs vary by up to about 2× on a busy laptop, which is why the table uses the median.
 
-**On AWS**: one t3.micro in us-east-1 (2 vCPUs, 1 GB of RAM) runs the API, Postgres, Redis, nginx and a single worker, with real S3 and SQS. The first 100 images of the same set processed at a median of **295 images/min** over 3 runs (19.9–20.8 s), with every result downloaded and checked. That is about a fifth of one worker on the laptop: the micro instance has much less CPU, and its worker shares it with every other service. For the runs the instance was set to unlimited CPU credits, since building the images on first boot had used up its standard-mode credits. Raw results: [`docs/benchmarks/aws.json`](docs/benchmarks/aws.json).
+These laptop runs predate the reduced-scale JPEG decoding described under [Worker](#worker); the AWS runs below measure its effect.
+
+**On AWS**: one t3.micro in us-east-1 (2 vCPUs, 1 GB of RAM, standard CPU credits) runs the API, Postgres, Redis, nginx and the workers, with real S3 and SQS. Each run is the first 100 images of the same set, started from the instance itself, with every result downloaded and checked. Median of 3 runs, before and after reduced-scale decoding:
+
+| Workers | Before | After | Range (after) | Gain | After, vs 1 worker |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 310/min | 400/min | 397–422 | 1.3× | 1.0× |
+| 2 (default) | 448/min | 657/min | 648–693 | 1.5× | 1.6× |
+| 3 | 528/min | **799/min** | 696–803 | 1.5× | **2.0×** |
+| 4 | not run | 795/min | 761–834 | | 2.0× |
+
+Throughput levels off at 3 workers: the instance has 2 vCPUs, and a third worker fills the time the others spend waiting on S3. The default is 2, which leaves more of the 1 GB of memory free for very large images; set `WORKERS=3` in `.env.prod` on the instance for the fastest setting. Raw results: [`docs/benchmarks/aws.json`](docs/benchmarks/aws.json).
 
 **Chaos test**: two runs of the 500-image batch with 4 workers, while a random worker was SIGKILLed every 3 seconds on average and restarted, and workers also crashed on purpose in 5% of jobs right after writing the result to S3 and before updating Postgres (the riskiest window):
 
