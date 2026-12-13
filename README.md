@@ -228,7 +228,8 @@ infra/aws/pipeline-aws.sh up                     # buckets, queues, IAM role, in
 infra/aws/pipeline-aws.sh status                 # instance state, URL, queue depths
 infra/aws/pipeline-aws.sh deploy [git-ref]       # pull and rebuild on the instance
 infra/aws/pipeline-aws.sh public on|off          # open the UI to anyone for a demo, or close it again
-infra/aws/pipeline-aws.sh stop | start           # pause the instance between demos
+infra/aws/pipeline-aws.sh start [hours]          # turn the instance on; it turns itself off after 2 hours
+infra/aws/pipeline-aws.sh stop                   # turn it off now
 infra/aws/pipeline-aws.sh cpu standard|unlimited # CPU credit mode, e.g. unlimited for a benchmark
 infra/aws/pipeline-aws.sh down                   # delete everything (keeps the budget)
 ```
@@ -236,5 +237,7 @@ infra/aws/pipeline-aws.sh down                   # delete everything (keeps the 
 Tested on a real account: `up` created everything, and `API_URL=http://<instance-ip>/api python3 scripts/smoke_test_api.py` passes against the live API. That includes S3 refusing an upload larger than the length signed into its URL, which LocalStack cannot check.
 
 The first `up` takes about 15 minutes while the instance installs Docker and builds the images; its setup log is at `/var/log/pipeline-setup.log` (`infra/aws/pipeline-aws.sh ssh`). Defaults: region `us-east-1`, the micro instance type the account's free tier covers (`t3.micro`, or `t2.micro` on older accounts), deploys `main`. Override with `AWS_REGION`, `INSTANCE_TYPE` and `DEPLOY_REF`.
+
+**Auto-stop:** the instance is meant to be off unless it is being used. Every boot schedules a shutdown 2 hours later, even when it was started from the AWS console. `start 5` sets 5 hours instead, and running `start` again resets the timer. Shutting down stops the instance and keeps its disk, so the app and its data are back on the next `start`, at a new address.
 
 **Cost:** built to stay inside the AWS Free Tier. One micro instance running 24/7 uses about 744 of the 750 free instance hours and public IPv4 hours a month, and its 20 GB disk is under the 30 GB limit. The instance uses standard CPU credits, so heavy load slows it down rather than adding CPU charges. A new instance starts with no credits and spends what it earns on the first build, then runs at its 10% baseline and earns 12 credits an hour (each one is a minute of a full vCPU). Use `cpu unlimited` for a benchmark and `cpu standard` afterwards. Objects expire after 7 days, and SQS stays far below its million free requests. Accounts opened since July 2025 on the Free plan pay nothing; usage comes out of the free credits. The `budget` alert emails at the first cent of real spend. Outside the free tier, it costs about $10/month. Run `down` when you're done.
