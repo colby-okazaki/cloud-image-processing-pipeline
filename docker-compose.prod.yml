@@ -57,6 +57,10 @@ services:
       DATABASE_URL: postgresql://pipeline:${POSTGRES_PASSWORD}@postgres:5432/pipeline
     depends_on:
       postgres: { condition: service_healthy }
+    # A third worker is about 20% faster on a t3.micro, but leaves less of its 1 GB of memory
+    # for very large images (see the README). Set WORKERS in .env.prod to change it.
+    deploy:
+      replicas: ${WORKERS:-2}
     # The worker finishes its current job on SIGTERM before exiting.
     stop_grace_period: 60s
 
