@@ -46,7 +46,7 @@ Scripted in `infra/aws/pipeline-aws.sh` and `docker-compose.prod.yml`; deployed 
 - [x] Launch single free-tier EC2 instance (t2.micro/t3.micro)
 - [x] Deploy API + worker containers on EC2 via Docker
 - [x] Point frontend at deployed API, verify end-to-end on real AWS (smoke test passes; 100-image batches verified)
-- [ ] Confirm nothing is left running 24/7 unintentionally after testing
+- [x] Confirm nothing is left running 24/7 unintentionally after testing (the instance turns itself off 2 hours after each start)
 
 ## Testing / Chaos Test
 Local (LocalStack) and AWS results are in the README's Benchmarks section.
