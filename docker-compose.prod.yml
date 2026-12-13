@@ -57,6 +57,9 @@ services:
       DATABASE_URL: postgresql://pipeline:${POSTGRES_PASSWORD}@postgres:5432/pipeline
     depends_on:
       postgres: { condition: service_healthy }
+    # Two workers suit a t3.micro's 2 vCPUs; a third adds no throughput (see the README).
+    deploy:
+      replicas: ${WORKERS:-2}
     # The worker finishes its current job on SIGTERM before exiting.
     stop_grace_period: 60s
 
